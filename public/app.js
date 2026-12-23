@@ -89,6 +89,16 @@ function formatDate(ts) {
   });
 }
 
+const MAX_FILE_SIZE = 50 * 1024 * 1024;
+const VIDEO_EXTS = new Set(["mp4", "mov", "webm", "mkv", "ogv", "avi", "3gp"]);
+
+function isVideoItem(item) {
+  if (!item) return false;
+  if (item.kind === "video") return true;
+  if (typeof item.mime_type === "string" && item.mime_type.startsWith("video/")) return true;
+  return VIDEO_EXTS.has(String(item.ext || "").toLowerCase());
+}
+
 function escapeHtml(str) {
   return String(str ?? "")
     .replace(/&/g, "&amp;")
@@ -147,7 +157,7 @@ async function loadImages(reset = true) {
     state.total = data.total;
     state.hasMore = data.hasMore;
     if (data.stats) {
-      $("statsBadge").textContent = `${data.stats.totalCount} 张 · ${formatBytes(data.stats.totalBytes)}`;
+      $("statsBadge").textContent = `${data.stats.totalCount} 项 · ${formatBytes(data.stats.totalBytes)}`;
     }
     renderGallery();
   } catch (err) {
@@ -206,22 +216,26 @@ function renderGallery() {
   grid.innerHTML = state.items
     .map((img) => {
       const selected = state.selected.has(img.md5);
+      const isVideo = isVideoItem(img);
       const dims = img.width && img.height ? `${img.width}×${img.height}` : img.ext.toUpperCase();
       const title = img.note || img.original_name || img.key;
       const tagsHtml = (img.tags || [])
         .slice(0, 3)
         .map((t) => `<span class="mini-tag">#${escapeHtml(t)}</span>`)
         .join("");
+      const mediaEl = isVideo
+        ? `<video src="${escapeHtml(img.url)}#t=0.1" muted playsinline preload="metadata"></video><span class="media-badge">▶ ${escapeHtml(img.ext.toUpperCase())}</span>`
+        : `<img src="${escapeHtml(img.url)}" alt="${escapeHtml(title)}" loading="lazy" decoding="async" />`;
       return `
         <article class="card${selected ? " selected" : ""}" data-md5="${img.md5}">
           <div class="card-media" data-action="open">
-            <img src="${escapeHtml(img.url)}" alt="${escapeHtml(title)}" loading="lazy" decoding="async" />
+            ${mediaEl}
             ${state.selectMode ? `<span class="card-check">${selected ? "✓" : ""}</span>` : ""}
             ${
               !state.selectMode
                 ? `<div class="card-quick">
                     <button class="quick-btn" type="button" data-action="copy-url">URL</button>
-                    <button class="quick-btn" type="button" data-action="copy-md">MD</button>
+                    <button class="quick-btn" type="button" data-action="copy-md">${isVideo ? "HTML" : "MD"}</button>
                   </div>`
                 : ""
             }
@@ -249,7 +263,17 @@ function updateBatchBar() {
 
 // --- Upload Flow ---
 async function uploadFiles(fileList) {
-  const files = Array.from(fileList || []).filter((f) => f && f.size > 0);
+  const all = Array.from(fileList || []).filter((f) => f && f.size > 0);
+  if (!all.length) return;
+
+  const files = [];
+  for (const f of all) {
+    if (f.size > MAX_FILE_SIZE) {
+      toast(`${f.name || "文件"} 超过 50 MB 限制`, true);
+    } else {
+      files.push(f);
+    }
+  }
   if (!files.length) return;
 
   const resultsBox = $("uploadResults");
@@ -257,7 +281,7 @@ async function uploadFiles(fileList) {
 
   const statusEl = document.createElement("div");
   statusEl.className = "upload-item";
-  statusEl.innerHTML = `<div class="upload-item-info">正在上传 ${files.length} 张原图…</div>`;
+  statusEl.innerHTML = `<div class="upload-item-info">正在上传 ${files.length} 个文件…</div>`;
   resultsBox.prepend(statusEl);
 
   const fd = new FormData();
@@ -274,26 +298,33 @@ async function uploadFiles(fileList) {
     statusEl.remove();
 
     for (const item of data.items || []) {
+      const isVideo = isVideoItem(item);
+      const thumbHtml = isVideo
+        ? `<video class="upload-item-thumb" src="${escapeHtml(item.url)}#t=0.1" muted playsinline preload="metadata"></video>`
+        : `<img class="upload-item-thumb" src="${escapeHtml(item.url)}" alt="" />`;
       const row = document.createElement("div");
       row.className = "upload-item";
       row.innerHTML = `
-        <img class="upload-item-thumb" src="${escapeHtml(item.url)}" alt="" />
+        ${thumbHtml}
         <div class="upload-item-info">
           <div class="upload-item-url">${escapeHtml(item.url)}</div>
           <div class="upload-item-sub">
             <span>${formatBytes(item.size)}</span>
             ${item.width && item.height ? `<span>${item.width}×${item.height}</span>` : ""}
+            ${isVideo ? `<span class="badge-video">${escapeHtml(item.ext.toUpperCase())} 视频</span>` : ""}
             ${item.duplicated ? `<span class="badge-dup">MD5 去重秒传</span>` : ""}
           </div>
         </div>
         <div class="upload-item-actions">
           <button class="btn btn-primary btn-sm" type="button">URL</button>
-          <button class="btn btn-ghost btn-sm" type="button">MD</button>
+          <button class="btn btn-ghost btn-sm" type="button">${isVideo ? "HTML" : "MD"}</button>
         </div>
       `;
-      const [urlBtn, mdBtn] = row.querySelectorAll("button");
+      const [urlBtn, altBtn] = row.querySelectorAll("button");
       urlBtn.addEventListener("click", () => copyText(item.url, "直链"));
-      mdBtn.addEventListener("click", () => copyText(item.formats.markdown, "Markdown"));
+      altBtn.addEventListener("click", () =>
+        copyText(isVideo ? item.formats.html : item.formats.markdown, isVideo ? "HTML" : "Markdown")
+      );
       resultsBox.prepend(row);
     }
 
@@ -306,7 +337,7 @@ async function uploadFiles(fileList) {
     if (data.items?.length === 1) {
       await copyText(data.items[0].url, data.items[0].duplicated ? "直链（已存在去重）" : "直链");
     } else if (data.items?.length > 1) {
-      toast(`已上传 ${data.items.length} 张原图`);
+      toast(`已上传 ${data.items.length} 个文件`);
     }
 
     await Promise.all([loadImages(true), loadFilters()]);
@@ -319,8 +350,23 @@ async function uploadFiles(fileList) {
 // --- Detail Modal ---
 function openDetail(img) {
   state.activeImage = img;
+  const isVideo = isVideoItem(img);
   $("detailTitle").textContent = img.original_name || img.key;
-  $("detailImg").src = img.url;
+  const imgEl = $("detailImg");
+  const vidEl = $("detailVideo");
+  if (isVideo) {
+    imgEl.classList.add("hidden");
+    imgEl.removeAttribute("src");
+    vidEl.src = img.url;
+    vidEl.classList.remove("hidden");
+  } else {
+    vidEl.pause();
+    vidEl.removeAttribute("src");
+    vidEl.load();
+    vidEl.classList.add("hidden");
+    imgEl.src = img.url;
+    imgEl.classList.remove("hidden");
+  }
   $("detailOpenLink").href = img.url;
   $("detailUrlInput").value = img.url;
   $("detailTagsInput").value = (img.tags || []).join(", ");
@@ -339,7 +385,15 @@ function openDetail(img) {
 
 function closeModal(id) {
   $(id).classList.add("hidden");
-  if (id === "detailModal") state.activeImage = null;
+  if (id === "detailModal") {
+    const vidEl = $("detailVideo");
+    if (vidEl) {
+      vidEl.pause();
+      vidEl.removeAttribute("src");
+      vidEl.load();
+    }
+    state.activeImage = null;
+  }
 }
 
 // --- Events ---
@@ -387,19 +441,19 @@ function bindEvents() {
     const active = document.activeElement;
     if (active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA")) {
       const items = Array.from(e.clipboardData?.items || []);
-      const hasImage = items.some((i) => i.type.startsWith("image/"));
-      if (!hasImage) return;
+      const hasMedia = items.some((i) => i.type.startsWith("image/") || i.type.startsWith("video/"));
+      if (!hasMedia) return;
     }
-    const imageFiles = [];
+    const mediaFiles = [];
     for (const item of e.clipboardData?.items || []) {
-      if (item.kind === "file" && item.type.startsWith("image/")) {
+      if (item.kind === "file" && (item.type.startsWith("image/") || item.type.startsWith("video/"))) {
         const f = item.getAsFile();
-        if (f) imageFiles.push(f);
+        if (f) mediaFiles.push(f);
       }
     }
-    if (imageFiles.length > 0) {
+    if (mediaFiles.length > 0) {
       e.preventDefault();
-      uploadFiles(imageFiles);
+      uploadFiles(mediaFiles);
     }
   });
 
@@ -456,7 +510,8 @@ function bindEvents() {
     }
     if (action === "copy-md") {
       e.stopPropagation();
-      copyText(img.formats.markdown, "Markdown");
+      const isVideo = isVideoItem(img);
+      copyText(isVideo ? img.formats.html : img.formats.markdown, isVideo ? "HTML" : "Markdown");
       return;
     }
 

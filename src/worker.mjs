@@ -264,7 +264,7 @@ function parseSvgSize(text) {
   return { width: null, height: null };
 }
 
-function detectImage(u8) {
+function detectMedia(u8, declaredMime = "", filename = "") {
   if (u8.length < 4) return null;
 
   // PNG
@@ -278,13 +278,14 @@ function detectImage(u8) {
       mime: "image/png",
       width: readUint32BE(u8, 16),
       height: readUint32BE(u8, 20),
+      kind: "image",
     };
   }
 
   // JPEG
   if (u8[0] === 0xff && u8[1] === 0xd8 && u8[2] === 0xff) {
     const { width, height } = parseJpegSize(u8);
-    return { ext: "jpg", mime: "image/jpeg", width, height };
+    return { ext: "jpg", mime: "image/jpeg", width, height, kind: "image" };
   }
 
   // GIF
@@ -296,23 +297,65 @@ function detectImage(u8) {
         mime: "image/gif",
         width: readUint16LE(u8, 6),
         height: readUint16LE(u8, 8),
+        kind: "image",
       };
     }
   }
 
-  // WebP
-  if (u8.length >= 12 && readAscii(u8, 0, 4) === "RIFF" && readAscii(u8, 8, 4) === "WEBP") {
-    const { width, height } = parseWebpSize(u8);
-    return { ext: "webp", mime: "image/webp", width, height };
+  // WebP / AVI (RIFF container)
+  if (u8.length >= 12 && readAscii(u8, 0, 4) === "RIFF") {
+    const riffType = readAscii(u8, 8, 4);
+    if (riffType === "WEBP") {
+      const { width, height } = parseWebpSize(u8);
+      return { ext: "webp", mime: "image/webp", width, height, kind: "image" };
+    }
+    if (riffType === "AVI ") {
+      return { ext: "avi", mime: "video/x-msvideo", width: null, height: null, kind: "video" };
+    }
   }
 
-  // AVIF (ISO BMFF)
+  // ISO BMFF (AVIF / HEIC / MP4 / MOV / 3GP)
   if (u8.length >= 12 && readAscii(u8, 4, 4) === "ftyp") {
     const ftypLen = Math.min(readUint32BE(u8, 0), 64, u8.length);
+    const majorBrand = readAscii(u8, 8, 4);
     const brands = readAscii(u8, 8, Math.max(0, ftypLen - 8));
     if (brands.includes("avif") || brands.includes("avis")) {
       const { width, height } = parseAvifSize(u8);
-      return { ext: "avif", mime: "image/avif", width, height };
+      return { ext: "avif", mime: "image/avif", width, height, kind: "image" };
+    }
+    if (["heic", "heix", "hevc", "hevx", "mif1", "msf1"].includes(majorBrand)) {
+      return { ext: "heic", mime: "image/heic", width: null, height: null, kind: "image" };
+    }
+    if (majorBrand === "qt  " || brands.includes("qt  ")) {
+      return { ext: "mov", mime: "video/quicktime", width: null, height: null, kind: "video" };
+    }
+    if (/3gp|3g2/.test(majorBrand.toLowerCase())) {
+      return { ext: "3gp", mime: "video/3gpp", width: null, height: null, kind: "video" };
+    }
+    if (
+      ["isom", "iso2", "iso5", "iso6", "mp41", "mp42", "avc1", "hvc1", "hev1", "M4V ", "M4VP", "mp71", "dash", "msnv", "av01", "f4v "].includes(majorBrand) ||
+      /(isom|iso2|mp41|mp42|avc1|hvc1|hev1|M4V|dash|av01)/.test(brands) ||
+      (declaredMime || "").toLowerCase().startsWith("video/")
+    ) {
+      return { ext: "mp4", mime: "video/mp4", width: null, height: null, kind: "video" };
+    }
+  }
+
+  // WebM / Matroska MKV (EBML header: 1A 45 DF A3)
+  if (u8.length >= 4 && u8[0] === 0x1a && u8[1] === 0x45 && u8[2] === 0xdf && u8[3] === 0xa3) {
+    const headerAscii = readAscii(u8, 0, Math.min(u8.length, 64)).toLowerCase();
+    if (headerAscii.includes("webm")) {
+      return { ext: "webm", mime: "video/webm", width: null, height: null, kind: "video" };
+    }
+    return { ext: "mkv", mime: "video/x-matroska", width: null, height: null, kind: "video" };
+  }
+
+  // OGG Video (OggS)
+  if (u8.length >= 4 && readAscii(u8, 0, 4) === "OggS") {
+    const headAscii = readAscii(u8, 0, Math.min(u8.length, 64)).toLowerCase();
+    const lowerMime = (declaredMime || "").toLowerCase();
+    if (lowerMime.startsWith("video/") || /\.ogv$/i.test(filename || "") || headAscii.includes("theora") || headAscii.includes("vp80")) {
+      return { ext: "ogv", mime: "video/ogg", width: null, height: null, kind: "video" };
     }
   }
 
@@ -321,7 +364,7 @@ function detectImage(u8) {
     const width = readUint32LE(u8, 18);
     const rawH = readUint32LE(u8, 22);
     const height = rawH > 0x7fffffff ? 0x100000000 - rawH : rawH;
-    return { ext: "bmp", mime: "image/bmp", width, height };
+    return { ext: "bmp", mime: "image/bmp", width, height, kind: "image" };
   }
 
   // ICO
@@ -331,6 +374,7 @@ function detectImage(u8) {
       mime: "image/x-icon",
       width: u8[6] === 0 ? 256 : u8[6],
       height: u8[7] === 0 ? 256 : u8[7],
+      kind: "image",
     };
   }
 
@@ -341,7 +385,7 @@ function detectImage(u8) {
     !/<html[\s>]/i.test(sample)
   ) {
     const { width, height } = parseSvgSize(sample);
-    return { ext: "svg", mime: "image/svg+xml", width, height };
+    return { ext: "svg", mime: "image/svg+xml", width, height, kind: "image" };
   }
 
   return null;
@@ -375,10 +419,12 @@ function buildImageResponse(row, tags, cdnBase) {
   const base = cdnBase.replace(/\/+$/, "");
   const url = `${base}/${row.r2_key}`;
   const alt = (row.note || row.original_name || row.r2_key).replace(/[\[\]]/g, "");
+  const isVideo = (row.mime_type || "").startsWith("video/");
   return {
     md5: row.md5,
     key: row.r2_key,
     ext: row.ext,
+    kind: isVideo ? "video" : "image",
     url,
     original_name: row.original_name,
     mime_type: row.mime_type,
@@ -388,12 +434,19 @@ function buildImageResponse(row, tags, cdnBase) {
     note: row.note,
     tags: tags || [],
     created_at: row.created_at,
-    formats: {
-      url,
-      markdown: `![${alt}](${url})`,
-      html: `<img src="${url}" alt="${alt.replace(/"/g, "&quot;")}" />`,
-      bbcode: `[img]${url}[/img]`,
-    },
+    formats: isVideo
+      ? {
+          url,
+          markdown: `[▶ ${alt}](${url})`,
+          html: `<video src="${url}" controls playsinline preload="metadata"></video>`,
+          bbcode: `[url]${url}[/url]`,
+        }
+      : {
+          url,
+          markdown: `![${alt}](${url})`,
+          html: `<img src="${url}" alt="${alt.replace(/"/g, "&quot;")}" />`,
+          bbcode: `[img]${url}[/img]`,
+        },
   };
 }
 
@@ -463,7 +516,8 @@ async function handleUpload(request, env) {
     for (const [, value] of formData.entries()) {
       if (value instanceof File && value.size > 0) {
         files.push({
-          name: value.name || "image",
+          name: value.name || "media",
+          type: value.type || "",
           buffer: await value.arrayBuffer(),
         });
       }
@@ -475,15 +529,15 @@ async function handleUpload(request, env) {
         urlObj.searchParams.get("filename") ||
         request.headers.get("X-Filename") ||
         "upload";
-      files.push({ name: filename, buffer });
+      files.push({ name: filename, type: contentType, buffer });
     }
   }
 
   if (files.length === 0) {
-    return json({ ok: false, error: "未检测到上传文件（请使用 multipart/form-data 或二进制图片体）" }, 400);
+    return json({ ok: false, error: "未检测到上传文件（请使用 multipart/form-data 或二进制文件体）" }, 400);
   }
   if (files.length > 20) {
-    return json({ ok: false, error: "单次最多上传 20 张图片" }, 400);
+    return json({ ok: false, error: "单次最多上传 20 个文件" }, 400);
   }
 
   const cdnBase = env.CDN_BASE_URL || "https://i.example.com";
@@ -491,16 +545,16 @@ async function handleUpload(request, env) {
   const errors = [];
 
   for (const file of files) {
-    const safeName = String(file.name || "image").slice(0, 200);
+    const safeName = String(file.name || "media").slice(0, 200);
     if (file.buffer.byteLength > MAX_FILE_SIZE) {
       errors.push({ name: safeName, error: "文件超过 50 MB 限制" });
       continue;
     }
 
     const u8 = new Uint8Array(file.buffer);
-    const detected = detectImage(u8);
+    const detected = detectMedia(u8, file.type, safeName);
     if (!detected) {
-      errors.push({ name: safeName, error: "不支持的文件格式（仅允许常见图片类型）" });
+      errors.push({ name: safeName, error: "不支持的文件格式（仅允许常见图片及 MP4 / MOV / WebM / MKV / OGV / AVI 视频）" });
       continue;
     }
 
@@ -837,6 +891,44 @@ export default {
         });
         return json({ ok: false, error: "服务器内部错误" }, 500);
       }
+    }
+
+    if (url.pathname === "/favicon.svg") {
+      return new Response(
+        `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none"><rect width="64" height="64" rx="16" fill="#18181B"/><rect x="13" y="16" width="38" height="32" rx="6" stroke="#FAFAFA" stroke-width="3.2"/><circle cx="24" cy="27" r="3.5" fill="#F97316"/><path d="M16 43L27.5 32.5L36 40L42 34.5L49 43" stroke="#FAFAFA" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+        {
+          status: 200,
+          headers: {
+            "content-type": "image/svg+xml; charset=utf-8",
+            "cache-control": "public, max-age=86400",
+          },
+        }
+      );
+    }
+
+    // Public landing page at "/" (reflects active Access session if already signed in)
+    if (url.pathname === "/" || url.pathname === "/index.html") {
+      if (!env.ASSETS) return new Response("Not Found", { status: 404 });
+      const assetRes = await env.ASSETS.fetch(new Request(new URL("/index.html", url), { method: "GET" }));
+      let html = await assetRes.text();
+      try {
+        const jwt = extractAccessJwt(request);
+        if (jwt) {
+          const verified = await verifyAccessJwt(jwt, env);
+          if (verified) {
+            html = html.replace('data-authenticated="false"', 'data-authenticated="true"');
+          }
+        }
+      } catch {
+        // Ignore auth errors on public landing page
+      }
+      return new Response(html, {
+        status: 200,
+        headers: {
+          "content-type": "text/html; charset=utf-8",
+          "cache-control": "private, no-store",
+        },
+      });
     }
 
     // Serve static assets for the Web UI
