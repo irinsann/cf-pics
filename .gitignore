@@ -1,0 +1,11 @@
+# Local deployment config with real account IDs / domains
+cloudflare.config.ts
+.dev.vars
+.env
+.env.*
+
+# Tooling & OS
+.wrangler/
+.cloudflare/
+node_modules/
+.DS_Store

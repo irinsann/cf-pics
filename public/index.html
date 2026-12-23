@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>cf-pics — 原图图床</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="stylesheet" href="/styles.css?v=2" />
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="brand">
+          <img src="/favicon.svg" alt="" class="brand-icon" width="28" height="28" />
+          <div class="brand-text">
+            <span id="brandName" class="brand-name">cf-pics</span>
+            <span class="brand-sub">原图直链 · <a id="cdnLink" href="#" target="_blank" rel="noreferrer">R2 CDN</a></span>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <span id="statsBadge" class="stats-pill" title="已存储图片与总大小">加载中…</span>
+          <button id="clientGuideBtn" class="btn btn-ghost" type="button">客户端对接</button>
+          <button id="themeToggleBtn" class="btn btn-icon" type="button" aria-label="切换主题" title="切换深浅色主题">
+            <span id="themeIcon">◐</span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <main class="container">
+      <!-- Upload Zone -->
+      <section class="upload-section">
+        <div id="dropZone" class="dropzone" tabindex="0" role="button" aria-label="点击或拖拽上传图片">
+          <input id="fileInput" type="file" accept="image/*" multiple hidden />
+          <div class="dropzone-main">
+            <div class="dropzone-icon">↑</div>
+            <div class="dropzone-copy">
+              <div class="dropzone-title">拖拽图片、点击选择，或直接 <kbd>⌘V</kbd> / <kbd>Ctrl+V</kbd> 粘贴上传</div>
+              <div class="dropzone-hint">保留原图零压缩 · MD5 自动去重 · 直链格式 <code id="urlPatternHint">&lt;cdn&gt;/md5.ext</code> · 单图最大 50 MB</div>
+            </div>
+          </div>
+          <div class="dropzone-meta" id="uploadMetaRow">
+            <input id="uploadTagsInput" class="input input-sm" type="text" placeholder="可选：预设标签（逗号分隔，如 博客, 截图）" />
+            <input id="uploadNoteInput" class="input input-sm" type="text" placeholder="可选：备注说明" />
+          </div>
+        </div>
+
+        <div id="uploadResults" class="upload-results hidden"></div>
+      </section>
+
+      <!-- Filter & Batch Bar -->
+      <section class="toolbar">
+        <div class="toolbar-row">
+          <div class="search-box">
+            <input id="searchInput" class="input" type="search" placeholder="搜索文件名、备注或 MD5…" autocomplete="off" />
+          </div>
+          <div class="toolbar-right">
+            <button id="selectModeBtn" class="btn btn-ghost" type="button">批量管理</button>
+            <button id="refreshBtn" class="btn btn-ghost" type="button" title="刷新列表">刷新</button>
+          </div>
+        </div>
+
+        <div class="filter-strip">
+          <div id="extFilters" class="pill-group"></div>
+          <div id="tagFilters" class="pill-group"></div>
+        </div>
+
+        <div id="batchBar" class="batch-bar hidden">
+          <span id="batchCount" class="batch-count">已选 0 项</span>
+          <div class="batch-actions">
+            <button id="batchSelectAllBtn" class="btn btn-ghost btn-sm" type="button">全选当前页</button>
+            <button id="batchCopyUrlBtn" class="btn btn-ghost btn-sm" type="button">复制直链</button>
+            <button id="batchCopyMdBtn" class="btn btn-ghost btn-sm" type="button">复制 Markdown</button>
+            <button id="batchDeleteBtn" class="btn btn-danger btn-sm" type="button">批量删除</button>
+            <button id="batchCancelBtn" class="btn btn-ghost btn-sm" type="button">退出</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Gallery Grid -->
+      <section class="gallery-section">
+        <div id="galleryGrid" class="gallery-grid"></div>
+        <div id="emptyState" class="empty-state hidden">
+          <div class="empty-title">暂无图片</div>
+          <div class="empty-sub">拖拽、粘贴或选择图片即可生成 <code id="emptyPatternHint">&lt;cdn&gt;/md5.ext</code> 原图直链</div>
+        </div>
+        <div id="loadMoreWrap" class="load-more-wrap hidden">
+          <button id="loadMoreBtn" class="btn btn-ghost" type="button">加载更多</button>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Image Detail Modal -->
+  <div id="detailModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="detailTitle">
+    <div class="modal-backdrop" data-close-modal="detailModal"></div>
+    <div class="modal-panel modal-detail">
+      <div class="modal-header">
+        <h2 id="detailTitle" class="modal-title">图片详情</h2>
+        <button class="btn btn-icon" type="button" data-close-modal="detailModal" aria-label="关闭">✕</button>
+      </div>
+      <div class="detail-body">
+        <div class="detail-preview">
+          <img id="detailImg" alt="" />
+          <a id="detailOpenLink" class="detail-open-btn" target="_blank" rel="noreferrer">新标签打开原图 ↗</a>
+        </div>
+        <div class="detail-side">
+          <div class="copy-block">
+            <div class="field-label">快捷复制</div>
+            <div class="copy-row">
+              <input id="detailUrlInput" class="input input-mono input-sm" type="text" readonly />
+              <button class="btn btn-primary btn-sm" type="button" data-copy-format="url">复制 URL</button>
+            </div>
+            <div class="format-buttons">
+              <button class="btn btn-ghost btn-sm" type="button" data-copy-format="markdown">Markdown</button>
+              <button class="btn btn-ghost btn-sm" type="button" data-copy-format="html">HTML</button>
+              <button class="btn btn-ghost btn-sm" type="button" data-copy-format="bbcode">BBCode</button>
+            </div>
+          </div>
+
+          <dl id="detailMeta" class="meta-list"></dl>
+
+          <form id="detailForm" class="edit-form">
+            <label class="field">
+              <span class="field-label">标签（逗号分隔）</span>
+              <input id="detailTagsInput" class="input input-sm" type="text" placeholder="例如：博客, 封面" />
+            </label>
+            <label class="field">
+              <span class="field-label">备注</span>
+              <textarea id="detailNoteInput" class="input input-sm" rows="2" placeholder="便于日后按关键词搜索"></textarea>
+            </label>
+            <div class="detail-footer">
+              <button id="detailDeleteBtn" class="btn btn-danger btn-sm" type="button">删除原图</button>
+              <button id="detailSaveBtn" class="btn btn-primary btn-sm" type="submit">保存修改</button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Client Guide Modal -->
+  <div id="guideModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="guideTitle">
+    <div class="modal-backdrop" data-close-modal="guideModal"></div>
+    <div class="modal-panel modal-guide">
+      <div class="modal-header">
+        <h2 id="guideTitle" class="modal-title">客户端对接（PicGo / uPic / curl）</h2>
+        <button class="btn btn-icon" type="button" data-close-modal="guideModal" aria-label="关闭">✕</button>
+      </div>
+      <div class="guide-body">
+        <p class="guide-note">
+          上传接口 <code id="guideEndpoint">POST /api/upload</code> 已独立绕过 Access 登录页，直接通过
+          <code>Authorization: Bearer &lt;API_TOKEN&gt;</code> 鉴权，支持 <code>multipart/form-data</code> 与原始二进制上传。
+        </p>
+
+        <h3>1. PicGo（安装 <code>web-uploader</code> 插件）</h3>
+        <pre class="code-block"><code id="guidePicgo"></code></pre>
+
+        <h3>2. uPic（自定义图床）</h3>
+        <pre class="code-block"><code id="guideUpic"></code></pre>
+
+        <h3>3. curl 示例</h3>
+        <pre class="code-block"><code id="guideCurl"></code></pre>
+      </div>
+    </div>
+  </div>
+
+  <div id="toastStack" class="toast-stack" aria-live="polite"></div>
+
+  <script src="/app.js?v=2" type="module"></script>
+</body>
+</html>
